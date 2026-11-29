@@ -76,7 +76,7 @@ jobs:
         env:
           LEANCI_KEY: ${{ secrets.LEANCI_KEY }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           umask 077
           printf '%s' "$LEANCI_KEY" > /tmp/k
           openssl enc -d -aes-256-cbc -pbkdf2 -in "src/jobs/${{ matrix.id }}.lean.enc" -out /tmp/job.lean -pass file:/tmp/k
@@ -87,7 +87,7 @@ jobs:
           rc=$?
           secs=$(( $(date +%s) - start ))
           echo "RESULT ${{ matrix.id }} exit=$rc secs=$secs"
-          echo "errors: $(grep -cE ': error' /tmp/out.txt || true) at lines: $(grep -oE '^/tmp/job.lean:[0-9]+' /tmp/out.txt | cut -d: -f2 | sort -nu | tr '\n' ' ')"
+          echo "errors: $(grep -cE ": error" /tmp/out.txt) at lines: $(grep -oE '^/tmp/job.lean:[0-9]+' /tmp/out.txt | cut -d: -f2 | sort -nu | tr '\n' ' ')"
           printf 'exit=%s secs=%s\n' "$rc" "$secs" >> /tmp/out.txt
           printf '%s' "$LEANCI_KEY" > /tmp/k
           openssl enc -aes-256-cbc -pbkdf2 -salt -in /tmp/out.txt -out "$GITHUB_WORKSPACE/out.enc" -pass file:/tmp/k
