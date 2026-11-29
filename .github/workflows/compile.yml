@@ -62,6 +62,12 @@ jobs:
             /mnt/oma/elan
             /mnt/oma/fc/.lake
           key: lean-${{ runner.os }}-${{ env.FC_COMMIT }}
+      - uses: actions/cache@v4
+        with:
+          path: /mnt/oma/fc/.lake/build
+          key: lean-fc-build-${{ runner.os }}-${{ env.FC_COMMIT }}-${{ github.run_id }}
+          restore-keys: |
+            lean-fc-build-${{ runner.os }}-${{ env.FC_COMMIT }}-
       - name: toolchain and Mathlib cache
         run: |
           set -euo pipefail
@@ -82,8 +88,14 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -in "src/jobs/${{ matrix.id }}.lean.enc" -out /tmp/job.lean -pass file:/tmp/k
           rm -f /tmp/k
           cd "$FC"
+          : > /tmp/out.txt
+          mods=$(grep -E '^(public )?import ' /tmp/job.lean | grep -oE 'FormalConjectures[A-Za-z0-9_.]*' | sort -u)
+          if [ -n "$mods" ]; then
+            "$ELAN_HOME/bin/lake" build $mods > /tmp/fcbuild.txt 2>&1 || cat /tmp/fcbuild.txt >> /tmp/out.txt
+            rm -f /tmp/fcbuild.txt
+          fi
           start=$(date +%s)
-          "$ELAN_HOME/bin/lake" env lean /tmp/job.lean > /tmp/out.txt 2>&1
+          "$ELAN_HOME/bin/lake" env lean /tmp/job.lean >> /tmp/out.txt 2>&1
           rc=$?
           secs=$(( $(date +%s) - start ))
           echo "RESULT ${{ matrix.id }} exit=$rc secs=$secs"
