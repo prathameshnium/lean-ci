@@ -1,0 +1,103 @@
+# Compiles encrypted Lean files (jobs/*.lean.enc) against the Mathlib pinned by formal-conjectures.
+# Files are AES-256 encrypted; the key is the repository secret LEANCI_KEY. Only the exit code,
+# timing and Lean error lines are printed; the decrypted source is never echoed.
+name: compile
+
+on:
+  push:
+    branches: [main]
+    paths: ["jobs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compile-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  FC_COMMIT: 9097e2f90e66d2f6244209cb1c07f7120d17ec53
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ids: ${{ steps.list.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        run: |
+          ids=$(ls jobs/*.lean.enc 2>/dev/null | xargs -n1 basename | sed 's/\.lean\.enc$//' | python3 -I -c 'import json,sys;print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')
+          echo "ids=${ids:-[]}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.id }}
+    needs: discover
+    if: needs.discover.outputs.ids != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        id: ${{ fromJSON(needs.discover.outputs.ids) }}
+    env:
+      ELAN_HOME: /mnt/oma/elan
+      FC: /mnt/oma/fc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+      - name: formal-conjectures
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /mnt/oma && sudo chown "$(id -u):$(id -g)" /mnt/oma
+          git init -q "$FC" && cd "$FC"
+          git remote add origin https://github.com/google-deepmind/formal-conjectures
+          git fetch -q --depth 1 origin "$FC_COMMIT" && git checkout -q FETCH_HEAD
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /mnt/oma/elan
+            /mnt/oma/fc/.lake
+          key: lean-${{ runner.os }}-${{ env.FC_COMMIT }}
+      - name: toolchain and Mathlib cache
+        run: |
+          set -euo pipefail
+          echo "$ELAN_HOME/bin" >> "$GITHUB_PATH"
+          retry() { for i in 1 2 3 4; do "$@" && return 0; sleep $((i * 20)); done; return 1; }
+          if [ ! -x "$ELAN_HOME/bin/lake" ]; then
+            retry curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
+            retry sh /tmp/elan-init.sh -y --default-toolchain none
+          fi
+          cd "$FC" && retry "$ELAN_HOME/bin/lake" exe cache get > /dev/null
+      - name: compile
+        env:
+          LEANCI_KEY: ${{ secrets.LEANCI_KEY }}
+        run: |
+          set -uo pipefail
+          umask 077
+          printf '%s' "$LEANCI_KEY" > /tmp/k
+          openssl enc -d -aes-256-cbc -pbkdf2 -in "src/jobs/${{ matrix.id }}.lean.enc" -out /tmp/job.lean -pass file:/tmp/k
+          rm -f /tmp/k
+          cd "$FC"
+          start=$(date +%s)
+          "$ELAN_HOME/bin/lake" env lean /tmp/job.lean > /tmp/out.txt 2>&1
+          rc=$?
+          secs=$(( $(date +%s) - start ))
+          echo "RESULT ${{ matrix.id }} exit=$rc secs=$secs"
+          echo "errors: $(grep -cE ': error' /tmp/out.txt || true) at lines: $(grep -oE '^/tmp/job.lean:[0-9]+' /tmp/out.txt | cut -d: -f2 | sort -nu | tr '\n' ' ')"
+          printf 'exit=%s secs=%s\n' "$rc" "$secs" >> /tmp/out.txt
+          printf '%s' "$LEANCI_KEY" > /tmp/k
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in /tmp/out.txt -out "$GITHUB_WORKSPACE/out.enc" -pass file:/tmp/k
+          rm -f /tmp/k /tmp/out.txt /tmp/job.lean
+          echo "$rc" > "$GITHUB_WORKSPACE/rc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: out-${{ matrix.id }}
+          path: out.enc
+          retention-days: 3
+      - name: result
+        run: exit "$(cat rc)"
