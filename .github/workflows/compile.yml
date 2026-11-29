@@ -89,7 +89,7 @@ jobs:
           rm -f /tmp/k
           cd "$FC"
           : > /tmp/out.txt
-          mods=$(grep -E '^(public )?import ' /tmp/job.lean | grep -oE 'FormalConjectures[A-Za-z0-9_.]*' | sort -u)
+          mods=$(grep -E '^(public )?import +FormalConjectures' /tmp/job.lean | sed -E 's/^(public )?import +//; s/[[:space:]].*$//' | sort -u)
           if [ -n "$mods" ]; then
             "$ELAN_HOME/bin/lake" build $mods > /tmp/fcbuild.txt 2>&1 || cat /tmp/fcbuild.txt >> /tmp/out.txt
             rm -f /tmp/fcbuild.txt
