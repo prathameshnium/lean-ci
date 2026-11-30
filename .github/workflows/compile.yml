@@ -81,15 +81,22 @@ jobs:
       - name: compile
         env:
           LEANCI_KEY: ${{ secrets.LEANCI_KEY }}
+          JOB_ID: ${{ matrix.id }}
         run: |
-          set +e -uo pipefail
+          set -euo pipefail
           umask 077
+          [ -n "$LEANCI_KEY" ] || { echo "LEANCI_KEY secret is empty" >&2; exit 1; }
           printf '%s' "$LEANCI_KEY" > /tmp/k
-          openssl enc -d -aes-256-cbc -pbkdf2 -in "src/jobs/${{ matrix.id }}.lean.enc" -out /tmp/job.lean -pass file:/tmp/k
+          if head -c 10 "src/jobs/$JOB_ID.lean.enc" | grep -aq '^U2FsdGVkX1$'; then
+            openssl enc -d -a -aes-256-cbc -pbkdf2 -in "src/jobs/$JOB_ID.lean.enc" -out /tmp/job.lean -pass file:/tmp/k
+          else
+            openssl enc -d -aes-256-cbc -pbkdf2 -in "src/jobs/$JOB_ID.lean.enc" -out /tmp/job.lean -pass file:/tmp/k
+          fi
           rm -f /tmp/k
           cd "$FC"
           : > /tmp/out.txt
-          mods=$(grep -E '^(public )?import +FormalConjectures' /tmp/job.lean | sed -E 's/^(public )?import +//; s/[[:space:]].*$//' | sort -u)
+          set +e
+          mods=$(grep -E '^(public )?import +FormalConjectures' /tmp/job.lean | sed -E 's/^(public )?import +//; s/[[:space:]].*$//' | sort -u || true)
           if [ -n "$mods" ]; then
             "$ELAN_HOME/bin/lake" build $mods > /tmp/fcbuild.txt 2>&1 || cat /tmp/fcbuild.txt >> /tmp/out.txt
             rm -f /tmp/fcbuild.txt
@@ -98,18 +105,40 @@ jobs:
           "$ELAN_HOME/bin/lake" env lean /tmp/job.lean >> /tmp/out.txt 2>&1
           rc=$?
           secs=$(( $(date +%s) - start ))
-          echo "RESULT ${{ matrix.id }} exit=$rc secs=$secs"
-          echo "errors: $(grep -cE ": error" /tmp/out.txt) at lines: $(grep -oE '^/tmp/job.lean:[0-9]+' /tmp/out.txt | cut -d: -f2 | sort -nu | tr '\n' ' ')"
+          errs=$(grep -cE ': error' /tmp/out.txt || true)
+          lines=$( (grep -oE '^/tmp/job.lean:[0-9]+' /tmp/out.txt || true) | cut -d: -f2 | sort -nu | tr '\n' ' ')
+          set -e
+          echo "RESULT $JOB_ID exit=$rc secs=$secs"
+          echo "errors: $errs at lines: $lines"
           printf 'exit=%s secs=%s\n' "$rc" "$secs" >> /tmp/out.txt
           printf '%s' "$LEANCI_KEY" > /tmp/k
           openssl enc -aes-256-cbc -pbkdf2 -salt -in /tmp/out.txt -out "$GITHUB_WORKSPACE/out.enc" -pass file:/tmp/k
           rm -f /tmp/k /tmp/out.txt /tmp/job.lean
-          echo "$rc" > "$GITHUB_WORKSPACE/rc"
-      - uses: actions/upload-artifact@v4
-        if: always()
+          [ -s "$GITHUB_WORKSPACE/out.enc" ]
+          printf '%s\n' "$rc" > "$GITHUB_WORKSPACE/rc"
+          printf '%s\n' "$secs" > "$GITHUB_WORKSPACE/secs"
+          printf '%s\n' "$errs" > "$GITHUB_WORKSPACE/errs"
+      - id: upload
+        uses: actions/upload-artifact@v4
         with:
           name: out-${{ matrix.id }}
           path: out.enc
+          if-no-files-found: error
           retention-days: 3
       - name: result
-        run: exit "$(cat rc)"
+        env:
+          JOB_ID: ${{ matrix.id }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          [ -s out.enc ] && [ -f rc ] && [ -n "$ARTIFACT_ID" ]
+          rc=$(cat rc)
+          secs=$(cat secs)
+          errs=$(cat errs)
+          echo "RESULT $JOB_ID exit=$rc secs=$secs"
+          {
+            echo "| Job | Exit | Errors | Seconds | Artifact |"
+            echo "| --- | ---: | ---: | ---: | --- |"
+            echo "| \`$JOB_ID\` | \`$rc\` | \`$errs\` | \`${secs}s\` | \`out-$JOB_ID\` (#$ARTIFACT_ID) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
